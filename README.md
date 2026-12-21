@@ -154,10 +154,6 @@ from `proc-macro2` spans. [Scope](src/scope.rs) selects changed boundaries
 from a diff. [Patch](src/patch.rs) verifies the insertions before emitting a
 diff. Only the [Git adapter](src/git.rs) runs Git.
 
-## Origin and license
+## License
 
-The checker and its tests came from
-[Shallow Thought #12](https://github.com/mess-hq/ShallowThought/pull/12)
-at [`e1bb4a6`](https://github.com/mess-hq/ShallowThought/tree/e1bb4a6893ec0264fbcb126d4b1bb691306a3eb4/tools/rust-spacing).
-
-The library and CLI are licensed under the [MIT License](LICENSE).
+[MIT](LICENSE) © 2026 Tim Voronov.
