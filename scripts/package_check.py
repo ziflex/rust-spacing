@@ -90,10 +90,15 @@ def install(name, version, source=None):
             # Compile the literal README example against the unpacked library.
             example = (cwd / "README.md").read_text().split("## Library\n", 1)[1]
             snippet = example.split("```rust\n", 1)[1].split("```", 1)[0]
-            (cwd / "examples").mkdir(exist_ok=True)
-            (cwd / "examples/guide.rs").write_text("fn main() {\n" + snippet + "\n}\n")
-            subprocess.run(["cargo", "run", "--locked", "--example", "guide"],
-                           cwd=cwd, env=env, check=True)
+            consumer = Path(tmp) / "consumer"
+            (consumer / "src").mkdir(parents=True)
+            (consumer / "src/main.rs").write_text("fn main() {\n" + snippet + "\n}\n")
+            (consumer / "Cargo.toml").write_text(
+                '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2024"\n'
+                f'[dependencies]\n{name} = {{ path = "../{cwd.name}" }}\n'
+            )
+            (consumer / "Cargo.lock").write_bytes((cwd / "Cargo.lock").read_bytes())
+            subprocess.run(["cargo", "run", "--offline"], cwd=consumer, env=env, check=True)
 
 
 def package(test=True):
