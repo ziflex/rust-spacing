@@ -20,7 +20,7 @@ Usage: rust-spacing <check|fix> (--base <REV> | --all) [--show-skips]
 
 Checks blank lines between Rust definitions (S001) and around standalone
 control flow (S002), and reports types separated from their implementations
-(A001, advisory). See docs/rust-style.md.
+(A001, advisory). See https://github.com/ziflex/rust-spacing#rules.
 
 Commands:
   check   Print findings. With --base, S001 and S002 at changed boundaries block.

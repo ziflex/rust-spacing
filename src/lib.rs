@@ -1,5 +1,4 @@
-//! Syntax-aware blank-line checks for the spacing rules in
-//! `docs/rust-style.md`.
+//! Syntax-aware blank-line checks for Rust source files.
 //!
 //! [`check`] parses one file and reports missing blank lines between
 //! definitions (S001) and around standalone control flow (S002), plus types

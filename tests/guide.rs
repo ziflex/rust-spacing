@@ -1,11 +1,10 @@
-//! The style guide's own examples. This suite reads `docs/rust-style.md`
-//! from the repository, so a copy of the tool elsewhere would drop it.
+//! Check the README examples against the diagnostics and exact patch below.
 
 mod common;
 
 use common::{code, diff, findings, fixed};
 
-const GUIDE: &str = include_str!("../../../docs/rust-style.md");
+const GUIDE: &str = include_str!("../README.md");
 
 /// The first Rust block after `heading`.
 fn example(heading: &str) -> &'static str {

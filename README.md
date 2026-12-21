@@ -1,59 +1,136 @@
 # rust-spacing
 
-A development tool for the blank-line rules in
-[logical paragraphs](../../docs/rust-style.md#logical-paragraphs--review).
-Run it through [`scripts/style-spacing.sh`](../../scripts/style-spacing.sh);
-the [style guide](../../docs/rust-style.md#check-a-change) explains when.
+Check blank lines in the Rust code you change. Run it alongside `rustfmt` to
+separate definitions and make branches, loops and early returns easier to
+spot. A pull request can enforce these rules at the lines you touch while
+leaving existing gaps elsewhere for another day.
 
-It is a separate Cargo workspace with its own lockfile and `target/`, so the
-product's dependency graph and build stay unchanged. It parses with `syn`
-and reads positions from `proc-macro2` spans as byte offsets. It never
-derives offsets from visual columns.
+## Quick start
 
-## Layers
+Build from a checkout of this repository with Rust and Git installed.
+The pinned toolchain is Rust 1.100.1.
 
-| Module | Role | Depends on |
-|---|---|---|
-| `check` in `lib.rs` | One source text in, findings and skips out | parser only |
-| `patch` | Inserts line breaks for reported gaps, verifies the result and writes a unified diff | `check` |
-| `scope` | Parses a unified diff and keeps findings at changed boundaries | `check` types |
-| `git` | The only Git adapter: tracked files, merge base and working-tree diff | `git` executable |
-| `cli` | Arguments, output and exit status | all of the above |
+```sh
+cargo install --locked --path .
+```
 
-`check`, `patch` and `scope` know nothing about Git, repository paths or the
-`tho` runtime. Another repository can reuse them unchanged with its own file
-list and diff. `tests/guide.rs` is the only test tied to this repository.
+From the Git worktree you want to check, choose a base revision available
+locally. Replace `origin/main` if your project uses another branch.
+
+```sh
+rust-spacing check --base origin/main
+rust-spacing fix --base origin/main > spacing.patch
+```
+
+`fix` writes a unified diff to stdout and a summary to stderr. It leaves your
+working tree untouched. Review the patch. If it contains changes, apply it
+from the repository root and rerun the check.
+
+```sh
+git apply --check spacing.patch && git apply spacing.patch
+rust-spacing check --base origin/main
+```
 
 ## Rules
 
-- **S001** blank line between sibling functions, methods with bodies,
-  structs, enums, traits and implementations.
-- **S002** blank line around a standalone `if`, `match`, `for`, `while` or
-  `loop` statement and either neighbour, including a following tail.
-- **A001** advisory: a local type separated from an implementation group by
-  unrelated items. It is never fixed.
+| Rule | What it reports | Fixable? |
+| --- | --- | --- |
+| S001 | Missing blank line between sibling definitions, including methods with bodies, types and implementations | Yes |
+| S002 | Missing blank line before or after a standalone `if`, `match`, `for`, `while` or `loop` with a neighbour | Yes |
+| A001 | Unrelated items between a local type and its implementations | Advisory only |
 
-A gap whose comments could belong to either side, a same-line layout and a
-`#[rustfmt::skip]` region are reported as skips, not findings. Macro bodies
-and literals are single tokens and are never inspected.
+A control-flow expression used as a value, such as `let x = if …`, stays
+with its surrounding expression. Imports, fields, variants, trait signatures
+and match arms can stay compact. The checker leaves macro bodies and
+literals alone. Use `--show-skips` with `check` to see ambiguous comments,
+same-line layouts and regions marked with `#[rustfmt::skip]`.
 
-A region is any node rustfmt keeps as written under the attribute: an item,
-an associated item, a statement, any expression including a call or method
-call, a match arm, a variant, a field or a struct literal field. Nothing
-inside is checked or fixed. As in rustfmt, the attribute on an assignment
-or binary operation covers only its left operand, and foreign items stay
-checked.
+### Before
 
-## Checks
+This example produces two S001 findings, two S002 findings and one A001
+advisory. The patch inserts four blank lines.
 
-```sh
-M=tools/rust-spacing/Cargo.toml
-cargo fmt --all --check --manifest-path $M
-cargo clippy --locked --all-targets --all-features --manifest-path $M -- -D warnings
-cargo test --locked --all-targets --manifest-path $M -- --include-ignored
-cargo deny --manifest-path $M check
+```rust
+struct Report(Vec<String>);
+fn render(report: &Report) -> String {
+    let rows = report.rows();
+    if rows.is_empty() {
+        return "No runs".into();
+    }
+    rows.join("\n")
+}
+impl Report {
+    fn rows(&self) -> &[String] {
+        &self.0
+    }
+}
 ```
 
-The ignored tests build disposable Git repositories and need `git`. They
-drop every inherited `GIT_*` variable, so a hook's index or repository is
-never touched.
+### After
+
+Here the author also moved `impl Report` next to its type to address A001.
+The tool only inserts blank lines. It never moves code.
+
+```rust
+struct Report(Vec<String>);
+
+impl Report {
+    fn rows(&self) -> &[String] {
+        &self.0
+    }
+}
+
+fn render(report: &Report) -> String {
+    let rows = report.rows();
+
+    if rows.is_empty() {
+        return "No runs".into();
+    }
+
+    rows.join("\n")
+}
+```
+
+## What gets checked
+
+- `check --base <REV>` compares the merge base of `REV` and `HEAD` with your
+  working tree, including staged and unstaged edits. A boundary includes the
+  gap, the two adjacent edge lines and attached comments or attributes.
+  Deleting a blank line counts. A pure rename preserves inherited gaps.
+- `check --all --show-skips` scans every tracked Rust file and reports all
+  findings as advisory. `fix --all` prints a patch for the entire tree.
+- Git must know about each file. Use `git add -N path/to/new.rs` to include
+  a new file before staging its contents. CI needs enough history to find
+  the merge base. A checkout of just the tip may be insufficient.
+
+`check` writes diagnostics to stdout and the summary to stderr. Exit status
+**0** means no blocking findings, **1** means changed boundaries have missing
+blank lines, and **2** means the command failed, for example because the base
+is missing or a file could not be parsed.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets -- --include-ignored
+cargo build --locked --release
+cargo deny check
+```
+
+The opt-in tests exercise the CLI in disposable Git repositories. The
+[example tests](tests/guide.rs) check the diagnostics and exact patch for
+this README.
+
+The [library](src/lib.rs) parses source text with `syn` and uses byte offsets
+from `proc-macro2` spans. [Scope](src/scope.rs) selects changed boundaries
+from a diff. [Patch](src/patch.rs) verifies the insertions before emitting a
+diff. Only the [Git adapter](src/git.rs) runs Git.
+
+## Origin and license
+
+The checker and its tests came from
+[Shallow Thought #12](https://github.com/mess-hq/ShallowThought/pull/12)
+at [`e1bb4a6`](https://github.com/mess-hq/ShallowThought/tree/e1bb4a6893ec0264fbcb126d4b1bb691306a3eb4/tools/rust-spacing).
+
+The library and CLI are licensed under the [MIT License](LICENSE).

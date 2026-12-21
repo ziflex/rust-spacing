@@ -1,8 +1,7 @@
 //! The changed-code gate end to end, against disposable Git history.
 //!
-//! These tests run the installed `git`, so they are opt-in like the other
-//! Git qualifications in this repository:
-//! `cargo test --manifest-path tools/rust-spacing/Cargo.toml -- --ignored`.
+//! These tests use the installed `git`. Run them with
+//! `cargo test --locked --test git -- --include-ignored`.
 //! Every subprocess drops the inherited `GIT_*` environment and the
 //! developer's configuration, so it touches only its own repository.
 
