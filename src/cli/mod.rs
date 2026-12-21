@@ -352,7 +352,10 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let status = run(&["--version".into()], Path::new("."), &mut out, &mut err);
         assert_eq!(status, 0);
-        assert_eq!(String::from_utf8(out).unwrap(), "rust-spacing 0.1.0\n");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!("rust-spacing ", env!("CARGO_PKG_VERSION"), "\n")
+        );
         assert!(err.is_empty());
     }
 }

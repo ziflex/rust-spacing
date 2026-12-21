@@ -6,7 +6,8 @@ rust-version = "1.100"
 description = "Check blank lines in changed Rust code and generate reviewable patches."
 repository = "https://github.com/ziflex/rust-spacing"
 license = "MIT"
-publish = false
+publish = ["crates-io"]
+include = ["/src/**", "/tests/**", "/README.md", "/LICENSE", "/Cargo.lock"]
 
 [dependencies]
 # Spans with exact lines and byte offsets outside a procedural macro. Without
