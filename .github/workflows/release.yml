@@ -1,0 +1,135 @@
+name: Release
+run-name: release ${{ inputs.operation }} ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing reviewed tag (vMAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      operation:
+        type: choice
+        default: verify
+        options: [verify, publish, finalize, retry-publish]
+      confirmation:
+        description: Exact crate@version for retry-publish
+        type: string
+      retry_of:
+        description: Rejected deployment ID for retry-publish
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+
+concurrency:
+  group: crates-io
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+  OPERATION: ${{ inputs.operation }}
+  CONFIRMATION: ${{ inputs.confirmation }}
+  RETRY_OF: ${{ inputs.retry_of }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ziflex/rust-spacing'
+    runs-on: ubuntu-latest
+    outputs:
+      candidate: ${{ steps.check.outputs.candidate }}
+      route: ${{ steps.check.outputs.route }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py verify
+
+  publish:
+    needs: verify
+    if: >-
+      inputs.operation != 'verify' && github.run_attempt == '1' &&
+      (needs.verify.outputs.route == 'upload' || needs.verify.outputs.route == 'authorize-local')
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
+      id-token: write
+    outputs:
+      local: ${{ steps.prepare.outputs.local }}
+    env:
+      CANDIDATE: ${{ needs.verify.outputs.candidate }}
+      ROUTE: ${{ needs.verify.outputs.route }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: auth
+        if: env.ROUTE == 'upload'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py prepare
+      - id: cargo
+        if: steps.prepare.outputs.upload == 'true'
+        env:
+          DEPLOYMENT: ${{ steps.prepare.outputs.deployment }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          cd "$RUNNER_TEMP/verified-crate"
+          python3 -B "$GITHUB_WORKSPACE/scripts/upload.py"
+      - name: Reconcile this upload
+        if: "!cancelled() && steps.prepare.outputs.upload == 'true'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT: ${{ steps.prepare.outputs.deployment }}
+          OUTCOME: ${{ steps.cargo.outputs.outcome }}
+        run: python3 -B scripts/release.py observe
+
+  finalize:
+    needs: [verify, publish]
+    if: >-
+      !cancelled() && inputs.operation != 'verify' && needs.verify.result == 'success' &&
+      (needs.verify.outputs.route == 'finalize' ||
+       (needs.publish.result == 'success' && needs.publish.outputs.local == 'false'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.verify.outputs.candidate }}
+        run: python3 -B scripts/release.py finalize
+
+  announce:
+    needs: [verify, finalize]
+    if: "!cancelled() && needs.finalize.result == 'success'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      deployments: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.verify.outputs.candidate }}
+        run: python3 -B scripts/release.py announce
