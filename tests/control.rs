@@ -5,6 +5,13 @@ mod common;
 
 use common::{clean, code, diff, findings, lines};
 
+/// The lines of the findings for `rule`.
+fn of(text: &str, rule: &str) -> Vec<usize> {
+    let mut found = lines(text);
+    found.retain(|(_, name)| name == rule);
+    at(&found)
+}
+
 fn at(found: &[(usize, String)]) -> Vec<usize> {
     found.iter().map(|(line, _)| *line).collect()
 }
@@ -95,7 +102,7 @@ fn check(a: bool, b: bool) -> Result<(), ()> {
 
 #[test]
 fn control_flow_used_as_a_value_is_an_expression() {
-    clean(code(
+    let text = code(
         r#"
 fn values(x: Option<u8>) -> u8 {
     let a = match x {
@@ -133,7 +140,10 @@ fn tail_loop(items: &[u8]) {
     }
 }
 "#,
-    ));
+    );
+
+    // Only the direct multiline `match` in `a` is a binding to separate.
+    assert_eq!(lines(text), [(6, "S003".into())]);
 }
 
 #[test]
@@ -168,7 +178,9 @@ fn nested(x: Option<u8>) -> u8 {
 "#,
     );
 
-    assert_eq!(at(&lines(text)), [5, 8, 14, 15, 19, 20]);
+    assert_eq!(of(text, "S002"), [5, 8, 14, 15, 19, 20]);
+    assert_eq!(of(text, "S003"), [12, 17, 24]);
+    assert_eq!(lines(text).len(), 9);
 }
 
 #[test]

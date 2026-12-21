@@ -37,13 +37,21 @@ rust-spacing check --base origin/main
 | --- | --- | --- |
 | S001 | Missing blank line between sibling definitions, including methods with bodies, types and implementations | Yes |
 | S002 | Missing blank line before or after a standalone `if`, `match`, `for`, `while` or `loop` with a neighbour | Yes |
+| S003 | Missing blank line before or after a local `let` whose initializer is a multiline `if`, `match`, `loop`, `async` block or closure with a block body | Yes |
 | A001 | Unrelated items between a local type and its implementations | Advisory only |
 
-A control-flow expression used as a value, such as `let x = if …`, stays
-with its surrounding expression. Imports, fields, variants, trait signatures
-and match arms can stay compact. The checker leaves macro bodies and
-literals alone. Use `--show-skips` with `check` to see ambiguous comments,
-same-line layouts and regions marked with `#[rustfmt::skip]`.
+S003 looks at the outer initializer only. Single-line initializers, plain
+blocks, `let … else`, calls, chains, struct literals, macros and closures
+without a block body can stay compact, as can a qualifying expression inside
+parentheses or followed by `.await` or `?`. Two such bindings share one blank
+line. Where S002 already covers a boundary, S003 adds nothing.
+
+Control flow used as a value anywhere else, such as an argument, a match arm
+or a tail expression, stays with its surrounding expression. Imports, fields,
+variants, trait signatures and match arms can stay compact. The checker
+leaves macro bodies and literals alone. Use `--show-skips` with `check` to
+see ambiguous comments, same-line layouts and regions marked with
+`#[rustfmt::skip]`.
 
 ### Before
 

@@ -1,10 +1,11 @@
 //! Syntax-aware blank-line checks for Rust source files.
 //!
 //! [`check`] parses one file and reports missing blank lines between
-//! definitions (S001) and around standalone control flow (S002), plus types
-//! separated from their implementations (A001, advisory). [`patch`] turns
-//! the gaps into a reviewable unified diff that only inserts line breaks.
-//! [`scope`] limits a report to the boundaries a unified diff touches.
+//! definitions (S001), around standalone control flow (S002) and around
+//! multiline `let` bindings (S003), plus types separated from their
+//! implementations (A001, advisory). [`patch`] turns the gaps into a
+//! reviewable unified diff that only inserts line breaks. [`scope`] limits a
+//! report to the boundaries a unified diff touches.
 //!
 //! The checks never read files, run Git or know repository paths. Those live
 //! in [`git`] and [`cli`], which a different host can replace.
@@ -27,12 +28,15 @@ pub enum Rule {
     S001,
     /// A blank line around a standalone `if`, `match`, `for`, `while` or `loop`.
     S002,
+    /// A blank line around a local `let` whose direct initializer is a
+    /// multiline `if`, `match`, `loop`, `async` block or block-bodied closure.
+    S003,
     /// A type separated from its implementation group. Advisory, never fixed.
     A001,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 3] = [Rule::S001, Rule::S002, Rule::A001];
+    pub const ALL: [Rule; 4] = [Rule::S001, Rule::S002, Rule::S003, Rule::A001];
 
     /// Whether a finding is a missing gap that a patch can insert and a
     /// changed-code check can require.

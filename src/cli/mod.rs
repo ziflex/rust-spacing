@@ -18,12 +18,14 @@ use summary::Summary;
 pub const USAGE: &str = "\
 Usage: rust-spacing <check|fix> (--base <REV> | --all) [--show-skips]
 
-Checks blank lines between Rust definitions (S001) and around standalone
-control flow (S002), and reports types separated from their implementations
-(A001, advisory). See https://github.com/ziflex/rust-spacing#rules.
+Checks blank lines between Rust definitions (S001), around standalone control
+flow (S002) and around multiline let bindings (S003), and reports types
+separated from their implementations (A001, advisory).
+See https://github.com/ziflex/rust-spacing#rules.
 
 Commands:
-  check   Print findings. With --base, S001 and S002 at changed boundaries block.
+  check   Print findings. With --base, S001, S002 and S003 at changed
+          boundaries block.
   fix     Print a unified diff that inserts the missing blank lines in scope.
 
 Scope:
@@ -233,7 +235,7 @@ fn findings(
             for skip in &file.report.skips {
                 let rule = skip
                     .rule
-                    .map_or("S001/S002".into(), |rule| rule.to_string());
+                    .map_or("S001/S002/S003".into(), |rule| rule.to_string());
                 writeln!(
                     out,
                     "{}:{}: skip {rule} {}",

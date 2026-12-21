@@ -11,6 +11,22 @@ use std::process::{Command, Output};
 
 const BASE: &str = "fn old(x: bool) {\n    let y = x;\n    if y {\n        drop(y);\n    }\n\n    drop(x);\n}\nfn next() {}\n";
 
+/// Two inherited S003 gaps, above lines 7 and 11.
+const REPORT: &str = r#"fn report(worker: Option<&str>) -> String {
+    let label = if worker.is_some() {
+        "Worker claim"
+    } else {
+        "Submitted claim:"
+    };
+    let render = |claim: &str| {
+        let claim = claim.trim();
+        format!("{label} {claim}")
+    };
+    // Preserve the original rendering.
+    render("ready")
+}
+"#;
+
 /// Names the probe fixture, so a direct run and a run under an inherited
 /// repository never share a directory.
 const PROBE: &str = "RUST_SPACING_PROBE";
@@ -45,6 +61,18 @@ impl Repo {
 
     fn write(&self, path: &str, text: &str) {
         fs::write(self.dir.join(path), text).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.dir.join(path)).unwrap()
+    }
+
+    /// Checks and applies a patch as the README tells a reader to.
+    fn apply(&self, patch: &str) {
+        self.write("spacing.patch", patch);
+        self.git(&["apply", "--check", "spacing.patch"]);
+        self.git(&["apply", "spacing.patch"]);
+        fs::remove_file(self.dir.join("spacing.patch")).unwrap();
     }
 
     fn commit(&self, message: &str) {
@@ -217,10 +245,7 @@ fn a_reviewed_patch_applies_and_clears_only_the_change() {
         3,
         "{patch}"
     );
-    repo.write("spacing.patch", &patch);
-    repo.git(&["apply", "--check", "spacing.patch"]);
-    repo.git(&["apply", "spacing.patch"]);
-    fs::remove_file(repo.dir.join("spacing.patch")).unwrap();
+    repo.apply(&patch);
 
     let (status, out, _) = repo.spacing(&["check", "--base", "main"]);
     assert_eq!((status, out.as_str()), (0, ""));
@@ -232,6 +257,103 @@ fn a_reviewed_patch_applies_and_clears_only_the_change() {
         all.contains("src/lib.rs:3: S002") && all.contains("src/lib.rs:9: S001"),
         "{all}"
     );
+}
+
+#[test]
+#[ignore = "explicit local Git qualification of the changed-boundary gate"]
+fn an_s003_gap_alone_blocks_only_when_touched() {
+    let repo = Repo::new("binding");
+    repo.write("src/lib.rs", REPORT);
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "change"]);
+
+    let (status, out, err) = repo.spacing(&["check", "--all"]);
+    assert_eq!((status, out.lines().count()), (0, 2), "{out}");
+    assert!(
+        err.contains("\nS003         2      1        2        0\n"),
+        "{err}"
+    );
+
+    // An edit inside the closure and a pure rename leave both gaps alone.
+    let interior = REPORT.replace("claim.trim()", "claim.trim_end()");
+    repo.write("src/lib.rs", &interior);
+    assert_eq!(repo.spacing(&["check", "--base", "main"]).0, 0);
+
+    repo.write("src/lib.rs", REPORT);
+    repo.git(&["mv", "src/lib.rs", "src/renamed.rs"]);
+    repo.commit("rename");
+    let (status, out, _) = repo.spacing(&["check", "--base", "main"]);
+    assert_eq!((status, out.as_str()), (0, ""));
+
+    // An edit to an adjacent line owns its gap and no other.
+    let edge = REPORT.replace("render(\"ready\")", "render(\"done\")");
+    repo.write("src/renamed.rs", &edge);
+    let (status, out, err) = repo.spacing(&["check", "--base", "main"]);
+    assert_eq!((status, out.lines().count()), (1, 1), "{out}");
+    assert!(out.starts_with("src/renamed.rs:11: S003 "), "{out}");
+    assert!(
+        err.contains("1 blocking gap(s) at changed boundaries (S001 0, S002 0, S003 1)"),
+        "{err}"
+    );
+
+    let (status, out, _) = repo.spacing(&["check", "--base", "no-such-branch"]);
+    assert_eq!((status, out.as_str()), (2, ""));
+}
+
+#[test]
+#[ignore = "explicit local Git qualification of the changed-boundary gate"]
+fn a_deleted_separator_beside_a_binding_fails() {
+    let repo = Repo::new("binding-deleted");
+    let spaced = REPORT.replace("    };\n", "    };\n\n");
+    repo.write("src/lib.rs", &spaced);
+    repo.commit("base");
+    repo.git(&["checkout", "-q", "-b", "change"]);
+    assert_eq!(repo.spacing(&["check", "--all"]).1, "");
+
+    repo.write("src/lib.rs", &spaced.replacen("    };\n\n", "    };\n", 1));
+    repo.commit("join");
+    let (status, out, _) = repo.spacing(&["check", "--base", "main"]);
+    assert_eq!((status, out.lines().count()), (1, 1), "{out}");
+    assert!(out.starts_with("src/lib.rs:7: S003 "), "{out}");
+}
+
+#[test]
+#[ignore = "explicit local Git qualification of the changed-boundary gate"]
+fn binding_patches_apply_in_part_and_then_in_full() {
+    let repo = Repo::new("binding-fix");
+    let edited = REPORT.replace("render(\"ready\")", "render(\"done\")");
+    repo.write("src/lib.rs", REPORT);
+    repo.commit("base");
+    repo.write("src/lib.rs", &edited);
+
+    // Only the touched gap is in the first patch, and `fix` writes no file.
+    let (status, patch, err) = repo.spacing(&["fix", "--base", "HEAD"]);
+    assert_eq!(status, 0);
+    assert_eq!(patch.lines().filter(|line| *line == "+").count(), 1);
+    assert!(err.contains("patch inserts 1 blank line(s) in 1 file(s)"));
+    assert_eq!(repo.read("src/lib.rs"), edited);
+
+    repo.apply(&patch);
+    let partly = edited.replace("    };\n    //", "    };\n\n    //");
+    assert_eq!(repo.read("src/lib.rs"), partly);
+    assert_eq!(repo.spacing(&["check", "--base", "HEAD"]).0, 0);
+    assert_eq!(repo.spacing(&["fix", "--base", "HEAD"]).1, "");
+
+    let (_, out, _) = repo.spacing(&["check", "--all"]);
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.starts_with("src/lib.rs:7: S003 "), "{out}");
+
+    let (_, patch, _) = repo.spacing(&["fix", "--all"]);
+    repo.apply(&patch);
+    let full = repo.read("src/lib.rs");
+    assert_eq!(full, edited.replace("    };\n", "    };\n\n"));
+    assert_eq!(repo.spacing(&["fix", "--all"]).1, "");
+
+    let formatted = isolated("rustfmt", &repo.dir)
+        .args(["--check", "--edition", "2024", "src/lib.rs"])
+        .output()
+        .unwrap();
+    assert!(formatted.status.success(), "{formatted:?}");
 }
 
 #[test]
