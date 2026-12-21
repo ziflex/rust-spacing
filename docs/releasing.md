@@ -7,9 +7,9 @@ deployment metadata, summaries or logs.
 
 ## One-time setup and first publication
 
-1. Merge the reviewed PR. Wait for both Linux and macOS jobs on the exact
-   `main` commit. A PR merge simulation does not qualify. If CI was cancelled,
-   rerun the original push workflow and wait for both jobs.
+1. Merge the reviewed PR. Wait for push CI on the exact `main` commit to
+   pass, including the Linux job `check (ubuntu-latest)`. A PR merge simulation
+   does not qualify. If CI was cancelled, rerun the original push workflow.
 2. Create the `crates-io` GitHub environment. Limit deployments to the `main`
    branch. Set Tim as required reviewer, allow self-review for this single
    maintainer and disable administrator bypass. Use built-in reviewers.

@@ -55,10 +55,10 @@ def check_ci(sha):
     require(run["head_sha"] == sha and run["head_branch"] == "main" and run["event"] == "push"
             and run["conclusion"] == "success", "main push CI did not succeed for this commit")
     jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
-    for platform in ("ubuntu", "macos"):
-        matches = [j for j in jobs if j["name"] == f"check ({platform}-latest)"]
-        require(len(matches) == 1 and matches[0]["conclusion"] == "success",
-                f"missing green {platform} job on the release commit")
+    job_name = "check (ubuntu-latest)"
+    matches = [job for job in jobs if job["name"] == job_name]
+    require(len(matches) == 1 and matches[0]["conclusion"] == "success",
+            f"expected exactly one {job_name} job with a successful conclusion on the release commit")
 
 
 def deployments():

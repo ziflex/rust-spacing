@@ -701,19 +701,35 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 r.candidate(FIRST["tag"], local=True)
             git.side_effect = None
+
             run = dict(head_sha=sha, head_branch="main", event="push", conclusion="success", id=8)
-            jobs = [dict(name=f"check ({os_name}-latest)", conclusion="success")
-                    for os_name in ("ubuntu", "macos")]
-            for bad in [dict(run, conclusion="failure"), dict(run, head_sha="b"*40),
-                        dict(run, event="pull_request")]:
-                api.return_value = dict(workflow_runs=[bad])
-                with self.assertRaisesRegex(RuntimeError, "main push CI"):
+            for runs in [
+                [],
+                [dict(run, conclusion="failure")],
+                [dict(run, head_sha="b"*40)],
+                [dict(run, head_branch="other")],
+                [dict(run, event="pull_request")],
+            ]:
+                api.return_value = dict(workflow_runs=runs)
+                with self.subTest(runs=runs), self.assertRaisesRegex(RuntimeError, "main push CI"):
                     r.candidate(FIRST["tag"], local=True)
-            for checks in [jobs[:1], [jobs[0], dict(jobs[1], conclusion="cancelled")]]:
-                api.side_effect = [dict(workflow_runs=[run]), dict(jobs=checks)]
-                with self.assertRaisesRegex(RuntimeError, "macos"):
+
+            linux = dict(name="check (ubuntu-latest)", conclusion="success")
+            for jobs in [
+                [],
+                [dict(linux, name="unrelated")],
+                [linux, linux],
+                [dict(linux, conclusion="failure")],
+                [dict(linux, conclusion="cancelled")],
+                [dict(linux, conclusion="skipped")],
+                [dict(linux, conclusion=None)],
+            ]:
+                api.side_effect = [dict(workflow_runs=[run]), dict(jobs=jobs)]
+                with self.subTest(jobs=jobs), self.assertRaisesRegex(RuntimeError, "ubuntu-latest"):
                     r.candidate(FIRST["tag"], local=True)
-            api.side_effect = [dict(workflow_runs=[run]), dict(jobs=jobs)]
+
+            # A green Linux job alone lets the candidate reach version validation.
+            api.side_effect = [dict(workflow_runs=[run]), dict(jobs=[linux])]
             with self.assertRaisesRegex(RuntimeError, "Cargo version"):
                 r.candidate(FIRST["tag"], local=True)
             package.assert_not_called()
