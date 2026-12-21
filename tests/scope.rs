@@ -74,6 +74,35 @@ fn a_deleted_separator_fails_although_nothing_is_added() {
     assert_eq!(gate(&text, &diff), [(6, Rule::S002)]);
 }
 
+/// An inherited S003 gap above line 5.
+const BINDING: &str =
+    "fn f(x: u8) {\n    let y = match x {\n        _ => 1,\n    };\n    drop(y);\n}\n";
+
+#[test]
+fn a_binding_gap_follows_the_same_policy() {
+    assert_eq!(check(BINDING).unwrap().gaps(), [5]);
+
+    let interior = BINDING.replace("_ => 1", "_ => 2");
+    let diff = format!(
+        "{}@@ -3 +3 @@\n-        _ => 1,\n+        _ => 2,\n",
+        header()
+    );
+    assert_eq!(gate(&interior, &diff), []);
+
+    let edge = BINDING.replace("drop(y)", "drop((y, 1))");
+    let diff = format!(
+        "{}@@ -5 +5 @@\n-    drop(y);\n+    drop((y, 1));\n",
+        header()
+    );
+    assert_eq!(gate(&edge, &diff), [(5, Rule::S003)]);
+
+    let deleted = format!("{}@@ -5 +4,0 @@\n-\n", header());
+    assert_eq!(gate(BINDING, &deleted), [(5, Rule::S003)]);
+
+    let rename = "diff --git a/old.rs b/case.rs\nsimilarity index 100%\nrename from old.rs\nrename to case.rs\n";
+    assert_eq!(gate(BINDING, rename), []);
+}
+
 #[test]
 fn a_new_file_is_checked_in_full() {
     let added: String = BASE.lines().map(|line| format!("+{line}\n")).collect();

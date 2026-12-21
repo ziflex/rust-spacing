@@ -49,7 +49,11 @@ impl Summary {
     }
 
     pub(super) fn gaps(&self) -> usize {
-        Self::count(&self.findings, Rule::S001) + Self::count(&self.findings, Rule::S002)
+        Rule::ALL
+            .into_iter()
+            .filter(|rule| rule.is_gap())
+            .map(|rule| Self::count(&self.findings, rule))
+            .sum()
     }
 
     fn skips(&self) -> usize {
@@ -66,11 +70,12 @@ impl Summary {
 
         writeln!(
             err,
-            "rust-spacing: {} blocking gap(s) at changed boundaries (S001 {}, S002 {}), \
+            "rust-spacing: {} blocking gap(s) at changed boundaries (S001 {}, S002 {}, S003 {}), \
              {} advisory A001, {} skipped, in {} changed file(s) since merge base {short}",
             self.gaps(),
             Self::count(&self.findings, Rule::S001),
             Self::count(&self.findings, Rule::S002),
+            Self::count(&self.findings, Rule::S003),
             Self::count(&self.findings, Rule::A001),
             self.skips(),
             self.files,
@@ -110,5 +115,40 @@ impl Summary {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check;
+
+    fn summary(text: &str) -> Summary {
+        Summary::new(&[Checked {
+            path: "case.rs".into(),
+            text: text.into(),
+            report: check(text).unwrap(),
+        }])
+    }
+
+    #[test]
+    fn every_gap_rule_blocks_and_the_advisory_does_not() {
+        for (text, rule) in [
+            ("fn a() {}\nfn b() {}\n", Rule::S001),
+            ("fn a() {\n    b();\n    if c {}\n    d();\n}\n", Rule::S002),
+            (
+                "fn a() {\n    b();\n    let c = || {\n        1\n    };\n}\n",
+                Rule::S003,
+            ),
+        ] {
+            let summary = summary(text);
+            let count = Summary::count(&summary.findings, rule);
+            assert!(count > 0, "{rule}");
+            assert_eq!(summary.gaps(), count, "{rule}");
+        }
+
+        let advisory = summary("struct A;\n\nfn b() {}\n\nimpl A {}\n");
+        assert_eq!(Summary::count(&advisory.findings, Rule::A001), 1);
+        assert_eq!(advisory.gaps(), 0);
     }
 }

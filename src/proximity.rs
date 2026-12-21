@@ -67,6 +67,7 @@ impl Module<'_> {
         report: &mut Report,
     ) -> Result<(), Error> {
         let (first, last) = (group[0], group[group.len() - 1]);
+
         let between = if first > toward[toward.len() - 1] {
             toward[toward.len() - 1] + 1..first
         } else {

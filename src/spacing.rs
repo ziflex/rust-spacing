@@ -1,9 +1,9 @@
-//! Missing blank lines between definitions (S001) and around standalone
-//! control flow (S002).
+//! Missing blank lines between definitions (S001), around standalone control
+//! flow (S002) and around multiline `let` bindings (S003).
 
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{Expr, ImplItem, Item, Stmt, TraitItem};
+use syn::{Expr, ImplItem, Item, Local, Stmt, TraitItem};
 
 use crate::node::{self, Bounds};
 use crate::source::Source;
@@ -16,6 +16,8 @@ enum Role {
     Definition(String),
     /// A complete standalone control statement, by keyword.
     Control(&'static str),
+    /// A `let` with a multiline initializer, by the initializer's kind.
+    Binding(&'static str),
     Statement,
     /// The last expression of a block, without a semicolon.
     Tail,
@@ -118,16 +120,21 @@ impl Walker<'_> {
     fn statements(&mut self, stmts: &[Stmt]) {
         let last = stmts.len().saturating_sub(1);
 
-        let siblings: Vec<Sibling> = stmts
+        let siblings: Result<Vec<Sibling>, Error> = stmts
             .iter()
             .enumerate()
-            .map(|(at, stmt)| Sibling {
-                role: statement(stmt, at == last),
-                node: stmt,
+            .map(|(at, stmt)| {
+                Ok(Sibling {
+                    role: statement(self.source, stmt, at == last)?,
+                    node: stmt,
+                })
             })
             .collect();
 
-        self.siblings(&siblings);
+        match siblings {
+            Ok(siblings) => self.siblings(&siblings),
+            Err(error) => self.record(Err(error)),
+        }
     }
 
     fn record(&mut self, result: Result<(), Error>) {
@@ -297,11 +304,13 @@ pub(crate) fn walk(source: &Source, file: &syn::File) -> Result<Report, Error> {
     }
 }
 
-/// The rule that requires a blank line between two siblings, if any.
+/// The rule that requires a blank line between two siblings, if any. Each
+/// boundary has one rule, and S002 takes precedence over S003.
 fn rule(before: &Role, after: &Role) -> Option<Rule> {
     match (before, after) {
         (Role::Definition(_), Role::Definition(_)) => Some(Rule::S001),
         (Role::Control(_), _) | (_, Role::Control(_)) => Some(Rule::S002),
+        (Role::Binding(_), _) | (_, Role::Binding(_)) => Some(Rule::S003),
         _ => None,
     }
 }
@@ -317,8 +326,9 @@ fn definition(item: &Item) -> Option<String> {
 
 /// Control flow counts only as a whole statement. As a tail, an initializer,
 /// a value, an argument, a match arm or part of a chain it is an expression.
-fn statement(stmt: &Stmt, last: bool) -> Role {
-    match stmt {
+/// A multiline initializer can still make its `let` a binding.
+fn statement(source: &Source, stmt: &Stmt, last: bool) -> Result<Role, Error> {
+    let role = match stmt {
         Stmt::Expr(_, None) if last => Role::Tail,
         Stmt::Expr(Expr::If(_), _) => Role::Control("if"),
         Stmt::Expr(Expr::Match(_), _) => Role::Control("match"),
@@ -326,8 +336,34 @@ fn statement(stmt: &Stmt, last: bool) -> Role {
         Stmt::Expr(Expr::While(_), _) => Role::Control("while"),
         Stmt::Expr(Expr::Loop(_), _) => Role::Control("loop"),
         Stmt::Item(item) => definition(item).map_or(Role::Statement, Role::Definition),
+        Stmt::Local(local) => binding(source, local)?.map_or(Role::Statement, Role::Binding),
         _ => Role::Statement,
-    }
+    };
+
+    Ok(role)
+}
+
+/// The kind of a multiline initializer that S003 separates, if `local` has
+/// one. Only the outer expression counts, from its first token after
+/// attributes to its last, so a wrapped pattern or type does not.
+fn binding(source: &Source, local: &Local) -> Result<Option<&'static str>, Error> {
+    let Some(init) = local.init.as_ref().filter(|init| init.diverge.is_none()) else {
+        return Ok(None);
+    };
+
+    let kind = match &*init.expr {
+        Expr::If(_) => "`if`",
+        Expr::Match(_) => "`match`",
+        Expr::Loop(_) => "`loop`",
+        Expr::Async(_) => "`async` block",
+        Expr::Closure(closure) if matches!(*closure.body, Expr::Block(_)) => "closure",
+        _ => return Ok(None),
+    };
+
+    let multiline =
+        node::bounds(source, &init.expr)?.is_some_and(|bounds| bounds.head.line < bounds.end.line);
+
+    Ok(multiline.then_some(kind))
 }
 
 fn message(rule: Rule, before: (&Role, &Bounds), after: (&Role, &Bounds)) -> String {
@@ -352,7 +388,20 @@ fn message(rule: Rule, before: (&Role, &Bounds), after: (&Role, &Bounds)) -> Str
              from the {} ending on line {ends}",
             noun(earlier)
         ),
+        (Rule::S003, earlier, later) => format!(
+            "blank line needed above: separate the {} on line {head} from the {} ending on line {ends}",
+            described(later),
+            described(earlier)
+        ),
         _ => format!("blank line needed above line {head}"),
+    }
+}
+
+/// Names a sibling for S003, where a multiline binding stands out.
+fn described(role: &Role) -> String {
+    match role {
+        Role::Binding(kind) => format!("multiline {kind} binding"),
+        other => noun(other).into(),
     }
 }
 
