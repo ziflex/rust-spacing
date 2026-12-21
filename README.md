@@ -7,8 +7,16 @@ leaving existing gaps elsewhere for another day.
 
 ## Quick start
 
-Build from a checkout of this repository with Rust and Git installed.
-The pinned toolchain is Rust 1.100.1.
+Install Rust and Git first. The CLI runs Git in your working tree. This
+repository pins Rust 1.100.1. After publication, install the CLI from
+crates.io or pin the first release.
+
+```sh
+cargo install rust-spacing --locked
+cargo install rust-spacing --version 0.1.0 --locked
+```
+
+To build from a checkout, run
 
 ```sh
 cargo install --locked --path .
@@ -107,6 +115,17 @@ fn render(report: &Report) -> String {
 **0** means no blocking findings, **1** means changed boundaries have missing
 blank lines, and **2** means the command failed, for example because the base
 is missing or a file could not be parsed.
+
+## Library
+
+After publication, add `rust-spacing = "0.1.0"` to your dependencies. The
+library checks Rust source directly. It needs no Git repository and reports
+the one-based line numbers that need a blank line above them.
+
+```rust
+let report = rust_spacing::check("fn a() {}\nfn b() {}\n").unwrap();
+assert_eq!(report.gaps(), vec![2]);
+```
 
 ## Development
 

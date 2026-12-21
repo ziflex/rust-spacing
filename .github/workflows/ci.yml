@@ -42,3 +42,8 @@ jobs:
       - name: Check dependency policy
         if: runner.os == 'Linux'
         uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Test the unpacked crate and installed CLI
+        run: python3 -B scripts/package_check.py
