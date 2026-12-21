@@ -65,15 +65,18 @@ was published. An Actions failure alone cannot tell you whether Cargo uploaded.
 | --- | --- |
 | Matching version, missing GitHub Release or failed install | Dispatch `finalize`. An equivalent release is left alone. |
 | Cargo timed out and the version is absent | The helper polls with exponential backoff for at most five minutes. A match resumes finalization. If still absent, investigate with crates.io. |
-| Registry unavailable, acknowledged upload, missing evidence, or a deployment still `pending`, `in_progress`, `error` or without a status | Stop uploads. Resolve uncertainty with crates.io. Run `finalize` once the matching version appears. If the evidence shows that nothing was published, use `confirm-failure` as described below. Never infer rejection from elapsed time. |
+| Cargo acknowledged the upload, but the version is not visible | Stop uploads. Reconcile with crates.io and run `finalize` once the version appears. `retry-publish` and `confirm-failure` refuse this deployment. There is deliberately no override. |
+| Registry unavailable, missing evidence, or an unacknowledged deployment still `pending`, `in_progress`, `error` or without a status | Stop uploads. Resolve uncertainty with crates.io. Run `finalize` once the matching version appears. If the evidence shows that nothing was published, use `confirm-failure` as described below. Never infer rejection from elapsed time. |
 | Stopped before Cargo started, or a definite rejection, recorded as `failure` | Investigate and correct the cause. Only then dispatch `retry-publish` with the tag, exact confirmation such as `rust-spacing@0.1.1` and the rejected deployment ID in `retry_of`. Approve the new attempt. |
 | Moved tag, yanked version, name, checksum, source or release conflict | Stop and investigate the mismatch. Never overwrite, yank, retag or silently bump a version. |
 
 ### Confirming that nothing was published
 
 The helper records `failure` itself when a check stops it before Cargo starts,
-or when crates.io definitively rejects the upload. Any other interrupted
-attempt stays blocked until you establish what happened:
+or when crates.io definitively rejects the upload. An upload that Cargo
+acknowledged can only be finalized. If a terminal or run summary shows an
+acknowledgement that GitHub failed to record, do not use `confirm-failure`.
+Any other interrupted attempt stays blocked until you establish what happened:
 
 1. Make sure no manual helper or Release run is still working on the attempt.
    Actions cannot see a helper running on your machine.
@@ -82,7 +85,8 @@ attempt stays blocked until you establish what happened:
    confirmation from crates.io. Absence after a delay is not enough.
 3. Dispatch `confirm-failure` with the tag, the exact `crate@version` in
    `confirmation` and the latest deployment ID in `retry_of`, then approve it.
-   It refuses if the registry is unavailable or already has the version.
+   It refuses if the registry is unavailable or already has the version, or
+   if the deployment records an acknowledged upload.
 
 This only changes the deployment to `failure` and records the run ID. It cannot
 upload. A new attempt still needs its own `retry-publish` dispatch and approval.

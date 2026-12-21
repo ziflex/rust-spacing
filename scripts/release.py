@@ -108,6 +108,9 @@ def route(c, operation, *, confirmation="", retry_of="", run_id=None):
             return MANUAL
         require(operation == "publish", "expected a first Publish attempt")
         return "upload"
+    require(not host.acknowledged(last),
+            f"Cargo acknowledged the upload in deployment {last['id']}, do not upload again. "
+            "Reconcile with crates.io and use Finalize once the version is visible.")
     status, when = host.current(last, unrecorded=operation == CONFIRM)
     if operation == CONFIRM:
         require(status in ("unrecorded", "pending", "in_progress", "error"),
@@ -163,9 +166,15 @@ def reconcile(c, d, outcome):
     delay = 2
     state = "indeterminate"
     result = "error"
-    action = ("Investigate with crates.io. Use Finalize when verified. Do not upload again. "
-              f"Dispatch {CONFIRM} for {d['id']} only with evidence that nothing was published.")
+    action = "Investigate with crates.io. Use Finalize when verified. Do not upload again."
+    if outcome != "acknowledged":
+        action += (f" Dispatch {CONFIRM} for {d['id']} only with evidence "
+                   "that nothing was published.")
     try:
+        if outcome == "acknowledged":
+            # Record this before polling. It rules out any retry, even if this process dies.
+            report(f"Cargo acknowledged the upload for deployment `{d['id']}`.")
+            host.mark(c, d, "in_progress", f"{host.ACKNOWLEDGED} the upload")
         while time.monotonic() < deadline:
             state = host.registry(c, deadline)
             if state == "verified":
@@ -189,7 +198,8 @@ def reconcile(c, d, outcome):
         report(f"### Publication {result}\n\n`{c['crate']}@{c['version']}` · `{c['tag']}` · "
                f"`{c['commit']}`\n\nPackage SHA-256 `{c['checksum']}`\n\n"
                f"Deployment `{d['id']}` · Cargo {outcome} · registry {state}. {action}")
-        host.mark(c, d, result, f"Cargo {outcome}, registry {state}")
+        evidence = host.ACKNOWLEDGED if outcome == "acknowledged" else f"Cargo {outcome}"
+        host.mark(c, d, result, f"{evidence}, registry {state}")
     raise RuntimeError(action)
 
 

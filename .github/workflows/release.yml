@@ -92,7 +92,8 @@ jobs:
           cd "$RUNNER_TEMP/verified-crate"
           python3 -B "$GITHUB_WORKSPACE/scripts/upload.py"
       - name: Reconcile this upload
-        if: "!cancelled() && steps.prepare.outputs.upload == 'true'"
+        # A cancelled run must still record an acknowledged upload.
+        if: always() && steps.prepare.outputs.upload == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOYMENT: ${{ steps.prepare.outputs.deployment }}

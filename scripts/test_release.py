@@ -395,10 +395,91 @@ class Simulation(unittest.TestCase):
         self.publish_retry(2)
         self.counts(2, 3, 0)
 
-    def test_confirm_failure_from_every_unresolved_state(self):
+    def assert_only_finalize(self, deployment):
+        """Neither recovery operation may touch an acknowledged upload."""
+        written, records = len(self.statuses), len(self.records)
+        for op in ("confirm-failure", "retry-publish"):
+            with self.assertRaisesRegex(RuntimeError, "acknowledged.*do not upload again"):
+                self.retry(op, deployment)
+            self.assertNotIn("route", self.outputs)
+        self.assertEqual((len(self.statuses), len(self.records)), (written, records))
+        self.assertEqual(self.uploads, 1)
+
+    def acknowledge(self):
+        """Publish NEXT, with an acknowledged upload that is not visible yet."""
         self.later()
         self.prepare_upload()
         self.visible = False
+
+    def test_acknowledged_upload_cannot_be_retried_after_timeout(self):
+        self.acknowledge()
+        with self.assertRaisesRegex(RuntimeError, "Do not upload again.$"):
+            r.workflow("observe")
+        self.assertEqual(self.now, 300)
+        self.assertEqual(self.records[1]["state"], "error")
+        self.assert_only_finalize(2)
+        self.visible = True
+        self.configure(NEXT, "finalize")
+        r.workflow("finalize")
+        r.workflow("announce")
+        self.assertEqual(self.records[1]["state"], "success")
+        self.counts(1, 2, 1)
+
+    def test_acknowledged_first_upload_cannot_be_retried(self):
+        self.registry.side_effect = lambda *a: "unclaimed"
+        with self.assertRaisesRegex(RuntimeError, "Do not upload again.$"):
+            self.manual()
+        self.assert_only_finalize(1)
+        self.restore()
+        self.configure(FIRST, "finalize")
+        r.workflow("finalize")
+        self.assertEqual(self.records[0]["state"], "success")
+        self.counts(1, 1, 0)
+
+    def test_acknowledgement_survives_death_while_polling(self):
+        self.acknowledge()
+        recorded = []
+
+        def read(*args):
+            recorded.append(list(self.statuses))
+            return "absent"
+
+        self.registry.side_effect = read
+        with self.assertRaises(RuntimeError):
+            r.workflow("observe")
+        self.restore()
+        # Continue from what GitHub held at the first registry read.
+        self.statuses = recorded[0]
+        self.records[1]["state"] = self.statuses[-1]["state"]
+        self.assertEqual(self.records[1]["state"], "in_progress")
+        self.assert_only_finalize(2)
+
+    def test_failed_acknowledgement_write_is_recorded_at_the_end(self):
+        self.acknowledge()
+
+        def lose_first_write(state):
+            self.on_status = None
+            raise RuntimeError("GitHub down")
+
+        self.on_status = lose_first_write
+        with self.assertRaisesRegex(RuntimeError, "GitHub down"):
+            r.workflow("observe")
+        self.assertEqual(self.records[1]["state"], "error")
+        self.assert_only_finalize(2)
+
+    def test_later_status_cannot_hide_an_acknowledgement(self):
+        self.acknowledge()
+        with self.assertRaises(RuntimeError):
+            r.workflow("observe")
+        for state in ("in_progress", "failure"):
+            with self.subTest(state=state):
+                host.mark(NEXT, self.records[1], state, "Written by another process")
+                self.assert_only_finalize(2)
+
+    def test_confirm_failure_from_every_unresolved_state(self):
+        self.later()
+        self.outcome = "uncertain"
+        self.prepare_upload()
         for state in (None, "pending", "in_progress", "error"):
             with self.subTest(state=state):
                 self.records[1]["state"] = state
@@ -410,8 +491,8 @@ class Simulation(unittest.TestCase):
         self.later()
         with self.assertRaisesRegex(RuntimeError, "expected a first Publish"):
             r.route(NEXT, "confirm-failure")
+        self.outcome = "uncertain"
         self.prepare_upload()
-        self.visible = False
         written = len(self.statuses)
         good = dict(confirmation="rust-spacing@0.1.1", retry_of="2", run_id="21")
 

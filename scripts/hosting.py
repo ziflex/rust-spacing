@@ -13,6 +13,8 @@ from package_check import output, require
 REPO = "ziflex/rust-spacing"
 ENVIRONMENT = "crates-io"
 TASK = "publish:crate"
+# Starts the description of each status that follows an acknowledged upload.
+ACKNOWLEDGED = "Cargo acknowledged"
 # Cargo, the unpacked tests and the installed executable need no GitHub token.
 _TOKEN = os.environ.pop("GH_TOKEN", None)
 
@@ -97,6 +99,15 @@ def mark(candidate, deployment, state, detail):
     return result
 
 
+def statuses(deployment):
+    return api(f"deployments/{deployment['id']}/statuses?per_page=100", pages=True)
+
+
+def acknowledged(deployment):
+    """Read the whole history, a later status must not hide the acknowledgement."""
+    return any((s["description"] or "").startswith(ACKNOWLEDGED) for s in statuses(deployment))
+
+
 def claim(candidate, deployment):
     """Let at most one process consume a pending deployment, on any machine.
 
@@ -104,9 +115,9 @@ def claim(candidate, deployment):
     competitors the later one to post always sees the other. Both may lose.
     """
     mine = mark(candidate, deployment, "in_progress", "Claimed for a single Cargo upload")
-    statuses = api(f"deployments/{deployment['id']}/statuses?per_page=100", pages=True)
-    others = [s["state"] for s in statuses if s["id"] != mine["id"]]
-    require(len(statuses) == 2 and others == ["pending"],
+    found = statuses(deployment)
+    others = [s["state"] for s in found if s["id"] != mine["id"]]
+    require(len(found) == 2 and others == ["pending"],
             f"could not exclusively claim deployment {deployment['id']}, do not upload. "
             "Another process may hold it.")
 
