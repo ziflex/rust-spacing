@@ -22,6 +22,8 @@ WHEN = "2026-01-01T00:00:00Z"
 class Simulation(unittest.TestCase):
     def setUp(self):
         self.records = []
+        self.statuses = []
+        self.on_status = None
         self.releases = []
         self.uploads = 0
         self.now = 0
@@ -72,14 +74,23 @@ class Simulation(unittest.TestCase):
             self.assertEqual(body["environment"], "crates-io")
             self.assertEqual(body["ref"], self.c["commit"])
             i = len(self.records) + 1
-            d = dict(body, id=i, node_id=i, sha=body["ref"], state=None)
+            d = dict(body, id=i, node_id=i, sha=body["ref"], state=None, created_at=WHEN)
             self.records.append(d)
             return d
         if path.endswith("/statuses"):
             self.assertFalse(body["auto_inactive"])
-            d = self.records[int(path.split("/")[1])-1]
-            d["state"] = body["state"]
-            return body
+            self.assertLessEqual(len(body["description"]), 140)  # GitHub rejects longer ones.
+            if self.on_status:
+                self.on_status(body["state"])
+            i = int(path.split("/")[1])
+            status = dict(body, id=len(self.statuses) + 1, deployment=i)
+            self.statuses.append(status)
+            self.records[i-1]["state"] = body["state"]
+            return status
+        if "/statuses?" in path:
+            self.assertTrue(kwargs["pages"])
+            i = int(path.split("/")[1])
+            return [s for s in reversed(self.statuses) if s["deployment"] == i]
         if path == "graphql":
             state = self.records[body["variables"]["id"]-1]["state"]
             status = dict(state=state.upper(), createdAt=WHEN) if state else None
@@ -281,13 +292,290 @@ class Simulation(unittest.TestCase):
         self.assertEqual(self.outputs["upload"], "false")
         self.counts(0, 2, 0)
 
+    def retry(self, operation, deployment, run_id="21"):
+        """Dispatch and approve one operation against the latest deployment."""
+        self.configure(self.c, operation)
+        os.environ.update(CONFIRMATION=f"rust-spacing@{self.c['version']}",
+                          RETRY_OF=str(deployment), GITHUB_RUN_ID=run_id)
+        self.outputs.clear()
+        r.workflow("verify")
+        os.environ["ROUTE"] = self.outputs["route"]
+        r.workflow("prepare")
+
+    def publish_retry(self, deployment):
+        self.retry("retry-publish", deployment)
+        self.assertEqual(self.outputs["upload"], "true")
+        os.environ.update(DEPLOYMENT=str(self.outputs["deployment"]), OUTCOME=self.send())
+        r.workflow("observe")
+        r.workflow("finalize")
+
+    def outage(self, *before):
+        """Lose the registry at the check that follows the claim."""
+        self.registry.side_effect = [*before, host.Unavailable("unreachable")]
+
+    def restore(self):
+        self.registry.side_effect = self.read_registry
+
+    def test_outage_before_upload_can_be_retried(self):
+        self.later()
+        self.outage("absent", "absent")
+        r.workflow("verify")
+        os.environ["ROUTE"] = self.outputs["route"]
+        with self.assertRaisesRegex(RuntimeError, "unreachable.*retry-publish for 2"):
+            r.workflow("prepare")
+        self.assertNotIn("upload", self.outputs)
+        self.assertEqual(self.records[1]["state"], "failure")
+        self.counts(0, 2, 0)
+        self.restore()
+        with self.assertRaisesRegex(RuntimeError, "do not upload again"):
+            r.route(NEXT, "publish")
+        self.publish_retry(2)
+        self.assertEqual(self.records[2]["payload"]["retry_of"], 2)
+        self.assertEqual(self.records[2]["state"], "success")
+        self.counts(1, 3, 0)
+
+    def test_outage_before_first_upload_keeps_retry_local(self):
+        self.outage("unclaimed")
+        with self.assertRaisesRegex(RuntimeError, "unreachable"):
+            self.manual()
+        self.assertEqual(self.records[0]["state"], "failure")
+        self.restore()
+        self.retry("retry-publish", 1)
+        self.assertEqual(self.outputs, dict(candidate=json.dumps(FIRST), route="authorize-local",
+                                            upload="false", local="true"))
+        self.manual("2")
+        self.assertEqual(self.records[1]["state"], "success")
+        self.counts(1, 2, 0)
+
+    def test_changed_owner_stops_before_upload(self):
+        self.registry.side_effect = ["unclaimed", "absent"]
+        with self.assertRaisesRegex(RuntimeError, "ownership changed"):
+            self.manual()
+        self.assertEqual(self.records[0]["state"], "failure")
+        self.counts(0, 1, 0)
+
+    def test_unrecorded_early_failure_can_be_confirmed(self):
+        self.later()
+        self.outage("absent", "absent")
+
+        def github_down(state):
+            if state == "failure":
+                raise RuntimeError("GitHub down")
+
+        self.on_status = github_down
+        r.workflow("verify")
+        os.environ["ROUTE"] = self.outputs["route"]
+        with self.assertRaisesRegex(RuntimeError, "GitHub down"):
+            r.workflow("prepare")
+        self.assertIn("Nothing was uploaded", self.report.call_args.args[0])
+        self.assertEqual(self.records[1]["state"], "in_progress")
+        self.on_status = None
+        self.restore()
+        self.retry("confirm-failure", 2)
+        self.publish_retry(2)
+        self.counts(1, 3, 0)
+
+    def test_uncertain_upload_can_be_confirmed_as_failed(self):
+        self.later()
+        self.outcome = "uncertain"
+        self.prepare_upload()
+        with self.assertRaisesRegex(RuntimeError, "Do not upload again.*confirm-failure for 2"):
+            r.workflow("observe")
+        for op in ("publish", "retry-publish"):
+            with self.assertRaisesRegex(RuntimeError, "2 is error, do not upload again"):
+                r.route(NEXT, op, confirmation="rust-spacing@0.1.1", retry_of="2", run_id="21")
+        self.retry("confirm-failure", 2)
+        # Confirming never uploads, authorizes a local upload or starts finalization.
+        self.assertEqual(self.outputs, dict(candidate=json.dumps(NEXT), route="confirm-failure",
+                                            upload="false"))
+        self.assertEqual(self.records[1]["state"], "failure")
+        self.assertIn("run 21", self.statuses[-1]["description"])
+        self.counts(1, 2, 0)
+        self.outcome = "acknowledged"
+        self.publish_retry(2)
+        self.counts(2, 3, 0)
+
+    def test_confirm_failure_from_every_unresolved_state(self):
+        self.later()
+        self.prepare_upload()
+        self.visible = False
+        for state in (None, "pending", "in_progress", "error"):
+            with self.subTest(state=state):
+                self.records[1]["state"] = state
+                self.retry("confirm-failure", 2)
+                self.assertEqual(self.records[1]["state"], "failure")
+        self.counts(1, 2, 0)
+
+    def test_confirm_failure_refusals_write_nothing(self):
+        self.later()
+        with self.assertRaisesRegex(RuntimeError, "expected a first Publish"):
+            r.route(NEXT, "confirm-failure")
+        self.prepare_upload()
+        self.visible = False
+        written = len(self.statuses)
+        good = dict(confirmation="rust-spacing@0.1.1", retry_of="2", run_id="21")
+
+        def refused(message, **changes):
+            with self.assertRaisesRegex(RuntimeError, message):
+                r.route(NEXT, "confirm-failure", **dict(good, **changes))
+
+        self.assertEqual(r.route(NEXT, "confirm-failure", **good), "confirm-failure")
+        refused("exact crate@version", confirmation="rust-spacing@0.1.0")
+        refused("exact crate@version", confirmation="")
+        refused("latest deployment ID", retry_of="1")
+        with patch.object(host, "current", side_effect=lambda d, **kw: (
+                d["state"], "2026-12-01T00:00:00Z")):
+            refused("stale dispatch")
+        for state in ("success", "failure"):
+            self.records[1]["state"] = state
+            refused("no failure to confirm")
+        self.records[1]["state"] = "error"
+        self.registry.side_effect = host.Unavailable("unreachable")
+        refused("unreachable")
+        self.restore()
+        self.visible = True
+        refused("use Finalize")
+        self.assertEqual(len(self.statuses), written)
+        self.counts(1, 2, 0)
+
+    def test_publication_after_confirmed_failure_can_be_finalized(self):
+        self.later()
+        self.outcome = "uncertain"
+        self.prepare_upload()
+        with self.assertRaises(RuntimeError):
+            r.workflow("observe")
+        self.retry("confirm-failure", 2)
+        self.visible = True
+        with self.assertRaisesRegex(RuntimeError, "registry conflicts"):
+            self.retry("retry-publish", 2)
+        self.configure(NEXT, "finalize")
+        r.workflow("verify")
+        self.assertEqual(self.outputs["route"], "finalize")
+        r.workflow("finalize")
+        r.workflow("announce")
+        self.assertEqual(self.records[1]["state"], "success")
+        self.counts(1, 2, 1)
+
+    def authorize_first_retry(self):
+        self.outcome = "rejected"
+        with self.assertRaises(RuntimeError):
+            self.manual()
+        self.retry("retry-publish", 1)
+        self.uploads = 0
+
+    def test_concurrent_helpers_consume_one_retry(self):
+        """Run a whole rival helper at each point around the first one's claim."""
+        real_claim, real_api = host.claim, self.api
+        for point in ("before post", "both posted", "after claim"):
+            for outcome in ("acknowledged", "rejected", "uncertain"):
+                with self.subTest(point=point, outcome=outcome):
+                    self.records.clear()
+                    self.statuses.clear()
+                    self.visible = False
+                    self.configure(FIRST, "verify")
+                    self.authorize_first_retry()
+                    self.outcome = outcome
+                    started = []
+
+                    def compete():
+                        if started:
+                            return
+                        started.append(True)
+                        try:
+                            if point == "both posted":
+                                # This rival read `pending` before the first helper posted.
+                                real_claim(FIRST, self.records[1])
+                                self.send()
+                            else:
+                                self.manual("2")
+                        except RuntimeError:
+                            pass
+
+                    def api(path, body=None, **kwargs):
+                        if point == "before post" and body and body.get("state") == "in_progress":
+                            compete()
+                        if point == "both posted" and "/statuses?" in path:
+                            compete()
+                        return real_api(path, body, **kwargs)
+
+                    def claim(*args):
+                        real_claim(*args)
+                        if point == "after claim":
+                            compete()
+
+                    with (patch.object(host, "api", side_effect=api),
+                          patch.object(host, "claim", side_effect=claim)):
+                        try:
+                            self.manual("2")
+                        except RuntimeError:
+                            pass
+                    self.assertTrue(started)
+                    # A tie stops both. It never admits both.
+                    self.assertEqual(self.uploads, 0 if point == "both posted" else 1)
+
+    def test_losing_a_claim_writes_nothing_more(self):
+        self.authorize_first_retry()
+        real_api = self.api
+
+        def api(path, body=None, **kwargs):
+            result = real_api(path, body, **kwargs)
+            if body and body.get("state") == "in_progress" and not self.uploads:
+                # The rival posted first and is uploading.
+                self.statuses.insert(-1, dict(result, id=99))
+                self.uploads = 1
+            return result
+
+        with patch.object(host, "api", side_effect=api):
+            with self.assertRaisesRegex(RuntimeError, "could not exclusively claim deployment 2"):
+                self.manual("2")
+        self.assertEqual([s["state"] for s in self.statuses[-2:]], ["in_progress"]*2)
+        self.counts(1, 2, 0)
+
+    def test_concurrent_first_helpers_upload_once(self):
+        real_record, real_claim = host.record, host.claim
+        for point in ("record", "claim"):
+            with self.subTest(point=point):
+                self.records.clear()
+                self.statuses.clear()
+                self.visible = False
+                self.uploads = 0
+                started = []
+
+                def compete():
+                    if not started:
+                        started.append(True)
+                        try:
+                            self.manual()
+                        except RuntimeError:
+                            pass
+
+                def record(*args):
+                    if point == "record":
+                        compete()
+                    return real_record(*args)
+
+                def claim(*args):
+                    if point == "claim":
+                        compete()
+                    return real_claim(*args)
+
+                with (patch.object(host, "record", side_effect=record),
+                      patch.object(host, "claim", side_effect=claim)):
+                    try:
+                        self.manual()
+                    except RuntimeError:
+                        pass
+                self.assertTrue(started)
+                self.assertEqual(self.uploads, 1)
+
     def test_stale_dispatch_cannot_retry(self):
         self.later()
         self.outcome = "rejected"
         with self.assertRaises(RuntimeError):
             self.prepare_upload()
             r.workflow("observe")
-        with patch.object(host, "current", side_effect=lambda d: (d["state"], "2026-12-01T00:00:00Z")):
+        with patch.object(host, "current", side_effect=lambda d, **kw: (
+                d["state"], "2026-12-01T00:00:00Z")):
             with self.assertRaisesRegex(RuntimeError, "stale dispatch"):
                 r.route(NEXT, "retry-publish", confirmation="rust-spacing@0.1.1",
                         retry_of="2", run_id="21")

@@ -11,12 +11,12 @@ on:
       operation:
         type: choice
         default: verify
-        options: [verify, publish, finalize, retry-publish]
+        options: [verify, publish, finalize, retry-publish, confirm-failure]
       confirmation:
-        description: Exact crate@version for retry-publish
+        description: Exact crate@version for retry-publish or confirm-failure
         type: string
       retry_of:
-        description: Rejected deployment ID for retry-publish
+        description: Latest deployment ID for retry-publish or confirm-failure
         type: string
 
 permissions:
@@ -55,7 +55,8 @@ jobs:
     needs: verify
     if: >-
       inputs.operation != 'verify' && github.run_attempt == '1' &&
-      (needs.verify.outputs.route == 'upload' || needs.verify.outputs.route == 'authorize-local')
+      (needs.verify.outputs.route == 'upload' || needs.verify.outputs.route == 'authorize-local' ||
+       needs.verify.outputs.route == 'confirm-failure')
     runs-on: ubuntu-latest
     environment:
       name: crates-io

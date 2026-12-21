@@ -16,6 +16,7 @@ from upload import upload
 NUMBER = r"(?:0|[1-9][0-9]*)"
 TAG = re.compile(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}")
 MANUAL = "manual"
+CONFIRM = "confirm-failure"
 
 
 def report(message):
@@ -88,7 +89,11 @@ def route(c, operation, *, confirmation="", retry_of="", run_id=None):
     state = host.registry(c)
     if state == "verified":
         require(last, "version exists without a matching deployment, investigate")
-        require(host.current(last)[0] in ("success", "pending", "in_progress", "error"),
+        require(operation != CONFIRM, "version is published, use Finalize")
+        accepted = ["success", "pending", "in_progress", "error"]
+        if operation == "finalize":
+            accepted.append("failure")  # A verified archive disproves a confirmed failure.
+        require(host.current(last)[0] in accepted,
                 "registry conflicts with prior deployment, investigate")
         return "finalize"
     if operation == "finalize":
@@ -103,15 +108,22 @@ def route(c, operation, *, confirmation="", retry_of="", run_id=None):
             return MANUAL
         require(operation == "publish", "expected a first Publish attempt")
         return "upload"
-    status, when = host.current(last)
-    require(status == "failure" and operation == "retry-publish",
-            f"previous attempt {last['id']} is {status}, do not upload again. "
-            "Use Finalize for a matching publication, retry-publish only for confirmed rejection.")
+    status, when = host.current(last, unrecorded=operation == CONFIRM)
+    if operation == CONFIRM:
+        require(status in ("unrecorded", "pending", "in_progress", "error"),
+                f"previous attempt {last['id']} is {status}, there is no failure to confirm")
+    else:
+        require(status == "failure" and operation == "retry-publish",
+                f"previous attempt {last['id']} is {status}, do not upload again. "
+                "Use Finalize for a matching publication, retry-publish only after a recorded "
+                f"failure, {CONFIRM} once crates.io evidence rules out a publication.")
     require(confirmation == f"{c['crate']}@{c['version']}" and retry_of == str(last["id"]),
-            "confirm the exact crate@version and latest rejected deployment ID")
+            "confirm the exact crate@version and latest deployment ID")
     run = host.api(f"actions/runs/{run_id}")
     require(datetime.fromisoformat(run["created_at"]) > datetime.fromisoformat(when),
-            "stale dispatch, start a new retry after investigating the rejection")
+            "stale dispatch, start a new one after investigating the latest attempt")
+    if operation == CONFIRM:
+        return CONFIRM
     return "upload" if established else "authorize-local"
 
 
@@ -130,14 +142,19 @@ def start(c, d, *, local):
     last, _ = history(c)
     require(last and last["id"] == d["id"] and host.current(last)[0] == "pending",
             "expected this exact pending deployment, do not upload")
-    host.mark(c, d, "in_progress", "Cargo upload may have started")
-    require(host.current(d)[0] == "in_progress", "could not confirm in_progress")
-    host.check_tag(c)
-    state = host.registry(c)
-    if state == "verified":
-        return False
-    require(state == ("unclaimed" if local else "absent"), "crate ownership changed, investigate")
-    return True
+    # Without a confirmed claim another process may own this attempt. Write nothing more.
+    host.claim(c, d)
+    try:
+        host.check_tag(c)
+        state = host.registry(c)
+        require(state in ("verified", "unclaimed" if local else "absent"),
+                "crate ownership changed, investigate")
+    except Exception as exc:
+        report(f"Deployment `{d['id']}` stopped before Cargo started. Nothing was uploaded.")
+        host.mark(c, d, "failure", "Stopped before Cargo started, nothing uploaded")
+        raise RuntimeError(
+            f"{exc}. Resolve this, then dispatch retry-publish for {d['id']}.") from exc
+    return state != "verified"
 
 
 def reconcile(c, d, outcome):
@@ -146,7 +163,8 @@ def reconcile(c, d, outcome):
     delay = 2
     state = "indeterminate"
     result = "error"
-    action = "Investigate with crates.io. Use Finalize when verified. Do not upload again."
+    action = ("Investigate with crates.io. Use Finalize when verified. Do not upload again. "
+              f"Dispatch {CONFIRM} for {d['id']} only with evidence that nothing was published.")
     try:
         while time.monotonic() < deadline:
             state = host.registry(c, deadline)
@@ -233,6 +251,14 @@ def workflow(step):
             emit(upload="false", local="false")
             return
         require(target == env["ROUTE"], "publication route changed")
+        if target == CONFIRM:
+            last, _ = history(c)
+            host.mark(c, last, "failure", f"Confirmed as not published in run {run_id}")
+            report(f"Deployment `{last['id']}` recorded as not published. "
+                   "A new attempt needs its own retry-publish dispatch and approval.")
+            # No `local` output, so the finalize job stays skipped.
+            emit(upload="false")
+            return
         d = begin(c, operation, run_id, attempt, args["retry_of"])
         if target == "authorize-local":
             report("Use the manual helper with this pending deployment ID. No upload in Actions.")

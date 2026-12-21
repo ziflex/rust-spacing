@@ -63,12 +63,15 @@ def deployments():
     return api(f"deployments?environment={ENVIRONMENT}&task={TASK}&per_page=100", pages=True)
 
 
-def current(deployment):
+def current(deployment, *, unrecorded=False):
+    """Read the latest status. Only failure confirmation accepts a missing one."""
     query = """query($id: ID!) {
       node(id: $id) { ... on Deployment { latestStatus { state description createdAt } } }
     }"""
     result = api("graphql", {"query": query, "variables": {"id": deployment["node_id"]}})
     status = result["data"]["node"]["latestStatus"]
+    if unrecorded and not status:
+        return "unrecorded", deployment["created_at"]
     require(status, "missing deployment status, reconcile before uploading")
     return status["state"].lower(), status["createdAt"]
 
@@ -91,6 +94,21 @@ def mark(candidate, deployment, state, detail):
         "state": state, "description": detail, "auto_inactive": False,
     })
     require(result["state"] == state, "unconfirmed deployment update, reconcile before proceeding")
+    return result
+
+
+def claim(candidate, deployment):
+    """Let at most one process consume a pending deployment, on any machine.
+
+    Statuses are append-only and every process posts before it reads, so of two
+    competitors the later one to post always sees the other. Both may lose.
+    """
+    mine = mark(candidate, deployment, "in_progress", "Claimed for a single Cargo upload")
+    statuses = api(f"deployments/{deployment['id']}/statuses?per_page=100", pages=True)
+    others = [s["state"] for s in statuses if s["id"] != mine["id"]]
+    require(len(statuses) == 2 and others == ["pending"],
+            f"could not exclusively claim deployment {deployment['id']}, do not upload. "
+            "Another process may hold it.")
 
 
 def existing_release(candidate, notes):
